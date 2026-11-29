@@ -14,8 +14,10 @@ from . import database as db
 from . import service
 from .schemas import (
     ClueBatchIn,
+    CrackSegmentIn,
     FitClueIn,
     PhotoClueIn,
+    RepairCompleteIn,
     RevokeIn,
     SolutionOut,
     TileRegisterIn,
@@ -29,13 +31,16 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="方形花砖复原接口",
+    title="方形花砖复原与裂纹接续接口",
     description=(
         "登记花砖编号，录入两条砖边贴合线索或旧照片定位线索，"
-        "查询每块砖的原墙格位/朝向（已照片定位）或拼块内相对格位/朝向。"
-        "冲突线索会被退回并返回冲突砖号，撤销线索后失去照片定位的拼块自动退回相对定位。"
+        "查询每块砖的原墙格位/朝向（已照片定位）或拼块内相对格位/朝向；"
+        "并可登记砖面裂纹段（砖边号+顺时针百分比端点），"
+        "按照片格位与朝向做跨缝对齐接续、查询每道裂纹的段号与已补段、整组报完工。"
+        "冲突线索会被退回并返回冲突砖号，撤销线索后失去照片定位的拼块自动退回相对定位；"
+        "照片补录/撤销使裂纹拆开或合并时，已补段仍记为已补。"
     ),
-    version="1.0.0",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -109,8 +114,13 @@ def add_batch(payload: ClueBatchIn, conn: Connection = Depends(get_conn)):
 
 # ---------------------------------------------------------------- 撤销
 
-@app.post("/api/clues/revoke", summary="撤销一条线索（按线索类型与 id）")
+@app.post("/api/clues/revoke", summary="撤销一条线索（按线索类型与 id；crack 为裂纹段 id）")
 def revoke_clue(payload: RevokeIn, conn: Connection = Depends(get_conn)):
+    if payload.clue_type == "crack":
+        result = service.revoke_crack_segment(conn, payload.clue_id)
+        if result["status"] == "not_found":
+            raise HTTPException(404, result["reason"])
+        return result
     result = service.revoke_clue(conn, payload.clue_type, payload.clue_id)
     if result.status == "not_found":
         raise HTTPException(404, result.reason)
@@ -120,6 +130,48 @@ def revoke_clue(payload: RevokeIn, conn: Connection = Depends(get_conn)):
 @app.get("/api/clues", summary="查看全部已保存的线索")
 def list_clues(conn: Connection = Depends(get_conn)):
     return db.list_clues(conn)
+
+
+# ---------------------------------------------------------------- 裂纹
+
+@app.post(
+    "/api/cracks/segments",
+    status_code=201,
+    summary="登记一段裂纹（每块砖至多一段，至多两个落在砖边的端点）",
+)
+def add_crack_segment(payload: CrackSegmentIn, conn: Connection = Depends(get_conn)):
+    result = service.add_crack_segment(
+        conn,
+        payload.tile,
+        payload.endpoint1.model_dump() if payload.endpoint1 else None,
+        payload.endpoint2.model_dump() if payload.endpoint2 else None,
+    )
+    if result["status"] == "invalid":
+        raise HTTPException(422, result["reason"])
+    if result["status"] == "conflict":
+        raise HTTPException(409, result["reason"])
+    return result
+
+
+@app.post("/api/cracks/revoke", summary="按段号撤销一段裂纹登记（其已补进度一并清除）")
+def revoke_crack_segment(payload: RevokeIn, conn: Connection = Depends(get_conn)):
+    result = service.revoke_crack_segment(conn, payload.clue_id)
+    if result["status"] == "not_found":
+        raise HTTPException(404, result["reason"])
+    return result
+
+
+@app.get("/api/cracks", summary="查裂纹：每道裂纹的段号与其中已补的段（按当前线索实时接续）")
+def list_cracks(conn: Connection = Depends(get_conn)):
+    return service.current_cracks(conn)
+
+
+@app.post("/api/cracks/complete", summary="报完工：整组段号须恰好组成一道裂纹，否则整笔退回")
+def complete_repair(payload: RepairCompleteIn, conn: Connection = Depends(get_conn)):
+    result = service.complete_repair(conn, payload.segment_ids)
+    if result["status"] == "invalid":
+        raise HTTPException(422, result["reason"])
+    return result
 
 
 # ---------------------------------------------------------------- 查询

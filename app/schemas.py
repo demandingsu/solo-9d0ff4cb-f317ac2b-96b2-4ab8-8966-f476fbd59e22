@@ -53,8 +53,37 @@ class TileRegisterIn(BaseModel):
 
 
 class RevokeIn(BaseModel):
-    clue_type: Literal["fit", "photo"]
+    clue_type: Literal["fit", "photo", "crack"]
     clue_id: int
+
+
+# ---------------------------------------------------------------- 裂纹
+
+class CrackEndpointIn(BaseModel):
+    edge: int = Edge
+    percent: int = Field(
+        ge=1, le=99, description="沿该边顺时针从起点量出的百分比，取 1..99 的整数"
+    )
+
+
+class CrackSegmentIn(BaseModel):
+    tile: str = Field(description="裂纹段所在砖编号（每块砖至多一段）")
+    endpoint1: Optional[CrackEndpointIn] = Field(default=None, description="第一个落在砖边的端点")
+    endpoint2: Optional[CrackEndpointIn] = Field(default=None, description="第二个落在砖边的端点（至多两个）")
+
+    @field_validator("tile")
+    @classmethod
+    def _non_empty(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("砖号不能为空")
+        return v
+
+
+class RepairCompleteIn(BaseModel):
+    segment_ids: List[int] = Field(
+        description="报完工的整组段号；生效时这些段必须恰好组成一道裂纹"
+    )
 
 
 class ClueResultOut(BaseModel):
